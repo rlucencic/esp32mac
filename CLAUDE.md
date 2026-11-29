@@ -58,7 +58,9 @@ Console commands: the shared ones (`s` `L` `r` `F` `t` `i`, see
 `emu/console.h`) and the Mac's (`main/main.c`): `k <hex>` tap a Mac key code,
 `K <hex> 0|1` key down/up, `m dx dy btn` relative mouse, `p x y btn` pointer
 at a screen position, `R <model 0|1|2> <ram KB>` restart as Plus/SE/Classic,
-`n` interrupt switch.
+`n` interrupt switch, `T <text>` type (`\n` Return; `mac_type()`: the US layout's ADB keys, with
+Shift where needed, a key once the Mac has taken the last; the host script's
+`type`).
 
 ## M5Stack Tab5
 
