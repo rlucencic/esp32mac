@@ -289,6 +289,12 @@ browser and uploads the result as an ordinary image.
   CD image (~400 KB/s) while the page stays responsive; insert by name
   through the API. Speedometer's `.sit` dropped on the board's page,
   inserted and run (Benchmark Mix: 1.3 x a Mac Classic, Plus at 4 MB).
+- Flash and PSRAM at 120 MHz on the MaTouch (esp32emu's
+  `boards/matouch_120mhz`, tried 2026-12-02, not kept: the user's call):
+  autostart copies at 80 and 120 MHz, a Classic with 2 MB from a 500 MB
+  hard disk image, 4 minutes from Start: 100% either way, core 1 ~60%
+  both, no gain to see (the dips above are the SD card's), and 2.8 KB less
+  internal RAM (47.4 KB free against 50.5).
 - **Free disk space** (web page): each drive's HFS/MFS/HFS+ volume
   (`mac_disk_space()`, esp32emu's `diskspace`: Disk Copy 4.2, partition
   maps), counted in `sony_frame()` at insert and a second after the last
