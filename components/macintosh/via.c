@@ -209,8 +209,11 @@ uint8_t via_read(uint32_t address)
             clear_flag(VIA_IF_CA2);
         }
         clear_flag(VIA_IF_CA1);
-        /* PA7 (SCC wait/request) reads high: nothing waiting */
-        return (via.ora & via.ddra) | (0xFF & ~via.ddra);
+        /* PA7 (SCC wait/request) reads high: nothing waiting.
+         * On the Macintosh Classic, PA3 is tied low so the ROM identifies
+         * BoxFlag $0B (enabling the .EDisk ROM disk on Cmd-Option-X-O). */
+        uint8_t inputs = mac.model == MAC_MODEL_CLASSIC ? 0xF7 : 0xFF;
+        return (via.ora & via.ddra) | (inputs & ~via.ddra);
     case R_DDRB:
         return via.ddrb;
     case R_DDRA:
