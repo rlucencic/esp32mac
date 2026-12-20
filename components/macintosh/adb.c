@@ -29,6 +29,7 @@ static struct {
     bool int_line;                  /* PB3: high = nothing to report */
     uint8_t kbd_address, mouse_address;
     uint8_t random;
+    uint8_t reg2_hi;                /* Keyboard Register 2 byte 0 (active-low modifiers) */
     bool mouse_button;              /* as last reported */
     bool mouse_active;              /* the Mac polls the mouse */
 } adb;
@@ -41,6 +42,7 @@ void adb_reset(void)
     adb.int_line = true;
     adb.kbd_address = 2;
     adb.mouse_address = 3;
+    adb.reg2_hi = 0xFF;
 }
 
 bool adb_interrupt_line(void)
@@ -117,6 +119,27 @@ static void mouse_talk(void)
     }
 }
 
+static void update_reg2(uint8_t code, bool down)
+{
+    uint8_t bit = 0;
+    switch (code) {
+    case 0x33: bit = 0x80; break;   /* Delete */
+    case 0x39: bit = 0x40; break;   /* Caps Lock */
+    case 0x7F: bit = 0x20; break;   /* Reset / Power */
+    case 0x3B: bit = 0x10; break;   /* Control */
+    case 0x38: bit = 0x08; break;   /* Shift */
+    case 0x3A: bit = 0x04; break;   /* Option */
+    case 0x37: bit = 0x02; break;   /* Command */
+    case 0x47: bit = 0x01; break;   /* Clear / Num Lock */
+    default: return;
+    }
+    if (down) {
+        adb.reg2_hi &= (uint8_t)~bit;
+    } else {
+        adb.reg2_hi |= bit;
+    }
+}
+
 static void keyboard_talk(void)
 {
     switch (adb.command & 3) {
@@ -124,15 +147,20 @@ static void keyboard_talk(void)
         uint8_t code;
         bool down;
         if (input_next_key(&code, &down)) {
+            update_reg2(code, down);
             uint8_t first = adb_key(code) | (down ? 0 : 0x80);
             uint8_t second = 0xFF;
             if (input_next_key(&code, &down)) {
+                update_reg2(code, down);
                 second = adb_key(code) | (down ? 0 : 0x80);
             }
             talk(first, second);
         }
         break;
     }
+    case 2:
+        talk(adb.reg2_hi, 0xFF);
+        break;
     case 3:
         register3();
         break;
