@@ -310,10 +310,28 @@ int main(int argc, char **argv)
     }
 
     emudbg_host_run("MAC_DEBUG", mac_run_frame, 60);
+    bool frame_stats = getenv("MAC_FRAME_STATS") != NULL;
+    double max_ms = 0, sum_ms = 0;
+    int over_budget = 0;
     clock_t start = clock();
     for (int f = 0; f < frames; f++) {
+        struct timespec t0, t1;
+        if (frame_stats) {
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+        }
         run_script(f);
         mac_run_frame();
+        if (frame_stats) {
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            double ms = (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
+            sum_ms += ms;
+            if (ms > max_ms) {
+                max_ms = ms;
+            }
+            if (ms > 1000.0 / 60.15) {
+                over_budget++;
+            }
+        }
         if (wav) {
             int16_t buf[1024 * 2];
             int n;
@@ -337,6 +355,10 @@ int main(int argc, char **argv)
         mac_get_status(&s);
         printf("%d frames in %.2f s (%.0f%% of real time), PC $%06x, Ticks %u%s\n", frames, secs,
                frames / 60.15 / secs * 100, s.pc, s.ticks, s.halted ? ", HALTED" : "");
+        if (frame_stats && frames > 0) {
+            printf("frame pacing: avg %.3f ms, max %.3f ms, over 16.63 ms: %d\n",
+                   sum_ms / frames, max_ms, over_budget);
+        }
         mac_disk_status_t ds;
         mac_disk_status(&ds);
         for (int d = 0; d < MAC_DRIVES; d++) {

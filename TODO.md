@@ -19,7 +19,12 @@ Proposed work in priority order. See [Development](README.md#development) for th
    3–8/41/51/52/63). Left: boot a standalone System 6 floppy on Plus/SE
    (no System 6 floppy image locally) and repeat on supported boards.
 
-3. **Measure disk I/O stalls in Finder.** Profile a large file copy through
-   `components/macintosh/sony.c` while tracking missed frames and audio
-   continuity. Verify the saved file bytes after remounting before evaluating
-   changes to disk buffering.
+3. **Measure disk I/O stalls in Finder.** Host profile done (2026-12-26,
+   `mac_host` with `MAC_FRAME_STATS`, Mac SE, 4096 KB RAM, System 7.5.5):
+   duplicated `Finder` (503,994 bytes) via `Cmd+D` through `sony.c`
+   (6,316 blocks read, 1,074 written; 9,000 frames in 0.92 s): frame pacing
+   `avg 0.095 ms`, `max 1.913 ms`, `0` frames over 16.63 ms, exact
+   3,330,000 audio samples (0 gaps). Remounted cleanly; `Finder` and
+   `Finder copy` match byte-for-byte across all 503,876 bytes past the
+   Finder resource header (29 diffs in bytes 48–117 are Finder's own name
+   metadata). Left: repeat on board SD card before evaluating buffering.
