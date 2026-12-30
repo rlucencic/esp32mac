@@ -394,6 +394,7 @@ bool mac_init(const mac_config_t *config)
     }
     mac.pram_changed = config->pram_changed;
     mac.disk_ejected = config->disk_ejected;
+    mac.serial_tx = config->serial_tx;
 
     if (!rom_prepare(config->rom, config->rom_size)) {
         return false;

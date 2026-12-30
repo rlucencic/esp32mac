@@ -12,14 +12,47 @@
 
 /* ---- SCC: $9FFFF8 reads, $BFFFF9 writes; A1 = channel A, A2 = data ---- */
 
+#define SCC_RX_SIZE 256
+
 static struct {
     uint8_t pointer;
     uint8_t wr[2][16];
+    uint8_t rx[2][SCC_RX_SIZE];
+    volatile uint32_t rx_head[2], rx_tail[2];
 } scc;
 
 void scc_reset(void)
 {
     memset(&scc, 0, sizeof(scc));
+}
+
+void mac_serial_receive(int channel, uint8_t byte)
+{
+    if (channel < 0 || channel > 1) {
+        return;
+    }
+    uint32_t head = scc.rx_head[channel];
+    if (head - __atomic_load_n(&scc.rx_tail[channel], __ATOMIC_ACQUIRE) < SCC_RX_SIZE) {
+        scc.rx[channel][head & (SCC_RX_SIZE - 1)] = byte;
+        __atomic_store_n(&scc.rx_head[channel], head + 1, __ATOMIC_RELEASE);
+    }
+}
+
+static bool scc_rx_avail(int ch)
+{
+    return scc.rx_tail[ch] != __atomic_load_n(&scc.rx_head[ch], __ATOMIC_ACQUIRE);
+}
+
+static uint8_t scc_rx_pop(int ch)
+{
+    uint32_t tail = scc.rx_tail[ch];
+    uint32_t head = __atomic_load_n(&scc.rx_head[ch], __ATOMIC_ACQUIRE);
+    if (tail == head) {
+        return 0;
+    }
+    uint8_t b = scc.rx[ch][tail & (SCC_RX_SIZE - 1)];
+    __atomic_store_n(&scc.rx_tail[ch], tail + 1, __ATOMIC_RELEASE);
+    return b;
 }
 
 bool scc_interrupts_enabled(void)
@@ -29,16 +62,16 @@ bool scc_interrupts_enabled(void)
 
 uint8_t scc_read(uint32_t address)
 {
-    int ch = (address >> 1) & 1;            /* 1 = A */
+    int ch = (address >> 1) & 1;            /* 1 = A (Modem), 0 = B (Printer) */
     if (address & 4) {
-        return 0;                           /* data: nothing received */
+        return scc_rx_pop(ch);
     }
     uint8_t reg = scc.pointer;
     scc.pointer = 0;
     switch (reg) {
     case 0:
-        /* Tx buffer empty, DCD and CTS high (no mouse movement), Tx underrun */
-        return 0x04 | 0x08 | 0x20 | 0x40;
+        /* Tx buffer empty, DCD and CTS high (no mouse movement), Tx underrun, + RX avail */
+        return (uint8_t)(0x04 | 0x08 | 0x20 | 0x40 | (scc_rx_avail(ch) ? 0x01 : 0x00));
     case 1:
         return 0x01 | 0x06;                 /* all sent */
     case 2:
@@ -46,7 +79,7 @@ uint8_t scc_read(uint32_t address)
     case 3:
         return 0;                           /* no interrupts pending */
     case 8:
-        return 0;
+        return scc_rx_pop(ch);
     case 10:
         return 0;
     case 12: case 13:
@@ -62,7 +95,10 @@ void scc_write(uint32_t address, uint8_t v)
 {
     int ch = (address >> 1) & 1;
     if (address & 4) {
-        return;                             /* data: sent nowhere */
+        if (mac.serial_tx) {
+            mac.serial_tx(ch, v);
+        }
+        return;
     }
     uint8_t reg = scc.pointer;
     scc.pointer = 0;
@@ -70,6 +106,12 @@ void scc_write(uint32_t address, uint8_t v)
         scc.pointer = v & 7;
         if (((v >> 3) & 7) == 1) {
             scc.pointer |= 8;               /* point high */
+        }
+        return;
+    }
+    if (reg == 8) {
+        if (mac.serial_tx) {
+            mac.serial_tx(ch, v);
         }
         return;
     }

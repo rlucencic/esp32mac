@@ -52,6 +52,9 @@ typedef struct {
      * tables, or NULL (see st.h of the Atari: read-only data in flash is slow)
      */
     void *opcode_tables;
+
+    /* Optional Z8530 SCC serial TX callback: channel 0 = B (Printer), 1 = A (Modem) */
+    void (*serial_tx)(int channel, uint8_t byte);
 } mac_config_t;
 
 typedef struct {
@@ -83,6 +86,9 @@ void mac_interrupt_switch(void);
 
 /* Emulate one video frame (60.15 Hz) */
 void mac_run_frame(void);
+
+/* Feed a received byte into Z8530 SCC channel 0 (B: Printer) or 1 (A: Modem) */
+void mac_serial_receive(int channel, uint8_t byte);
 
 void mac_get_status(mac_status_t *status);
 mac_model_t mac_model(void);

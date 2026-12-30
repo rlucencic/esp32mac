@@ -95,6 +95,7 @@ typedef struct {
     void (*pram_changed)(void);
     bool pram_dirty;
     void (*disk_ejected)(int drive);
+    void (*serial_tx)(int channel, uint8_t byte);
 } mac_machine_t;
 
 extern mac_machine_t mac;
