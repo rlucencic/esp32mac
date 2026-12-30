@@ -18,6 +18,7 @@
  * blocks in dQDrvSz/dQDrvSz2).
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
@@ -185,6 +186,7 @@ static const char hd_where[] = "\x0A" "Disk image";
 
 typedef struct {
     FILE *file;
+    uint8_t *woz_data;              /* decoded 400K/800K WOZ sectors (read-only) */
     char path[192];
     uint64_t data_offset;           /* Disk Copy 4.2 header, partition */
     uint64_t size;
@@ -480,23 +482,27 @@ static int fn_prime(void)
         return failed("prime", pb, (int)write, wPrErr);
     }
     accessed(i);
-    if (fseeko(d->file, (off_t)(d->data_offset + position), SEEK_SET) != 0) {
-        return failed("prime", pb, (int)write, ioErr);
-    }
-    for (uint32_t done = 0; done < count;) {
-        uint32_t n = count - done < sizeof(s_io) ? count - done : sizeof(s_io);
-        if (write) {
-            mac_ram_read(buffer + done, s_io, n);
-            if (fwrite(s_io, 1, n, d->file) != n) {
-                return failed("prime", pb, (int)write, ioErr);
-            }
-        } else {
-            if (fread(s_io, 1, n, d->file) != n) {
-                return failed("prime", pb, (int)write, ioErr);
-            }
-            mac_ram_write(buffer + done, s_io, n);
+    if (d->woz_data != NULL) {
+        mac_ram_write(buffer, d->woz_data + position, count);
+    } else {
+        if (fseeko(d->file, (off_t)(d->data_offset + position), SEEK_SET) != 0) {
+            return failed("prime", pb, (int)write, ioErr);
         }
-        done += n;
+        for (uint32_t done = 0; done < count;) {
+            uint32_t n = count - done < sizeof(s_io) ? count - done : sizeof(s_io);
+            if (write) {
+                mac_ram_read(buffer + done, s_io, n);
+                if (fwrite(s_io, 1, n, d->file) != n) {
+                    return failed("prime", pb, (int)write, ioErr);
+                }
+            } else {
+                if (fread(s_io, 1, n, d->file) != n) {
+                    return failed("prime", pb, (int)write, ioErr);
+                }
+                mac_ram_write(buffer + done, s_io, n);
+            }
+            done += n;
+        }
     }
     if (write) {
         fflush(d->file);
@@ -519,6 +525,8 @@ static void close_drive(int i)
     if (d->file != NULL) {
         fclose(d->file);
     }
+    free(d->woz_data);
+    d->woz_data = NULL;
     d->file = NULL;
     d->path[0] = 0;
     d->posted = false;
@@ -667,7 +675,14 @@ int sony_native(uint16_t function)
 static bool space_read(void *ctx, uint64_t offset, void *buf, uint32_t len)
 {
     drive_t *d = ctx;
-    return offset + len <= d->size && fseeko(d->file, (off_t)(d->data_offset + offset), SEEK_SET) == 0 &&
+    if (offset + len > d->size) {
+        return false;
+    }
+    if (d->woz_data != NULL) {
+        memcpy(buf, d->woz_data + offset, len);
+        return true;
+    }
+    return fseeko(d->file, (off_t)(d->data_offset + offset), SEEK_SET) == 0 &&
            fread(buf, 1, len, d->file) == len;
 }
 
@@ -713,6 +728,175 @@ void sony_frame(void)
 
 /* ---- Images ---- */
 
+static uint16_t le16(const uint8_t *p)
+{
+    return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
+}
+
+static uint32_t le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/* Decode a Macintosh 3.5" 400K/800K GCR WOZ1/WOZ2 image into a flat 512-byte
+ * sector image (read-only).
+ */
+static bool woz_decode(FILE *f, uint64_t file_size, uint8_t **out_data, uint64_t *out_size)
+{
+    static const int8_t gcr62[256] = {
+        [0x96]=0x00, [0x97]=0x01, [0x9A]=0x02, [0x9B]=0x03, [0x9D]=0x04, [0x9E]=0x05, [0x9F]=0x06, [0xA6]=0x07,
+        [0xA7]=0x08, [0xAB]=0x09, [0xAC]=0x0A, [0xAD]=0x0B, [0xAE]=0x0C, [0xAF]=0x0D, [0xB2]=0x0E, [0xB3]=0x0F,
+        [0xB4]=0x10, [0xB5]=0x11, [0xB6]=0x12, [0xB7]=0x13, [0xB9]=0x14, [0xBA]=0x15, [0xBB]=0x16, [0xBC]=0x17,
+        [0xBD]=0x18, [0xBE]=0x19, [0xBF]=0x1A, [0xCB]=0x1B, [0xCD]=0x1C, [0xCE]=0x1D, [0xCF]=0x1E, [0xD3]=0x1F,
+        [0xD6]=0x20, [0xD7]=0x21, [0xD9]=0x22, [0xDA]=0x23, [0xDB]=0x24, [0xDC]=0x25, [0xDD]=0x26, [0xDE]=0x27,
+        [0xDF]=0x28, [0xE5]=0x29, [0xE6]=0x2A, [0xE7]=0x2B, [0xE9]=0x2C, [0xEA]=0x2D, [0xEB]=0x2E, [0xEC]=0x2F,
+        [0xED]=0x30, [0xEE]=0x31, [0xEF]=0x32, [0xF2]=0x33, [0xF3]=0x34, [0xF4]=0x35, [0xF5]=0x36, [0xF6]=0x37,
+        [0xF7]=0x38, [0xF9]=0x39, [0xFA]=0x3A, [0xFB]=0x3B, [0xFC]=0x3C, [0xFD]=0x3D, [0xFE]=0x3E, [0xFF]=0x3F,
+    };
+    if (file_size < 256 || file_size > 4 * 1024 * 1024) {
+        return false;
+    }
+    uint8_t *raw = malloc((size_t)file_size);
+    if (!raw) {
+        return false;
+    }
+    if (fseeko(f, 0, SEEK_SET) != 0 || fread(raw, 1, (size_t)file_size, f) != (size_t)file_size) {
+        free(raw);
+        return false;
+    }
+    bool woz2 = raw[3] == '2';
+    uint8_t disk_type = 0, sides = 1;
+    const uint8_t *tmap = NULL, *trks = NULL;
+    uint32_t trks_size = 0;
+    uint32_t pos = 12;
+    while (pos + 8 <= file_size) {
+        uint32_t csize = le32(raw + pos + 4);
+        if (pos + 8 + csize > file_size) {
+            break;
+        }
+        if (memcmp(raw + pos, "INFO", 4) == 0 && csize >= 40) {
+            disk_type = raw[pos + 8 + 1];
+            sides = woz2 && csize >= 43 && raw[pos + 8 + 42] == 2 ? 2 : 1;
+        } else if (memcmp(raw + pos, "TMAP", 4) == 0 && csize >= 160) {
+            tmap = raw + pos + 8;
+        } else if (memcmp(raw + pos, "TRKS", 4) == 0) {
+            trks = raw + pos + 8;
+            trks_size = csize;
+        }
+        pos += 8 + csize;
+    }
+    if (disk_type != 2 || !tmap || !trks) {
+        free(raw);
+        return false;
+    }
+    /* Detect 2-sided images even in WOZ1 by checking odd TMAP entries */
+    for (int t = 0; t < 80; t++) {
+        if (tmap[t * 2 + 1] != 0xFF) {
+            sides = 2;
+            break;
+        }
+    }
+    uint32_t total_blocks = sides == 2 ? 1600 : 800;
+    uint8_t *img = calloc(total_blocks, 512);
+    if (!img) {
+        free(raw);
+        return false;
+    }
+    static const uint8_t zone_spt[5] = { 12, 11, 10, 9, 8 };
+    uint32_t block_base = 0;
+    int decoded = 0;
+    for (int trk = 0; trk < 80; trk++) {
+        int spt = zone_spt[trk / 16];
+        for (int side = 0; side < sides; side++) {
+            uint8_t tidx = tmap[trk * 2 + side];
+            if (tidx != 0xFF) {
+                const uint8_t *bits = NULL;
+                uint32_t bit_count = 0;
+                if (woz2 && (uint32_t)(tidx + 1) * 8 <= trks_size) {
+                    uint16_t sblk = le16(trks + tidx * 8);
+                    bit_count = le32(trks + tidx * 8 + 4);
+                    if ((uint32_t)sblk * 512 + (bit_count + 7) / 8 <= file_size) {
+                        bits = raw + (uint32_t)sblk * 512;
+                    }
+                } else if (!woz2 && (uint32_t)(tidx + 1) * 6656 <= trks_size) {
+                    bits = trks + (uint32_t)tidx * 6656;
+                    bit_count = le16(bits + 6648);
+                }
+                if (bits && bit_count >= 1024) {
+                    /* Extract nibble stream (2 revolutions to catch wrap-around) */
+                    uint32_t max_nibs = bit_count / 4 + 16;
+                    uint8_t *nibs = malloc(max_nibs);
+                    if (nibs) {
+                        uint32_t nn = 0;
+                        uint8_t cur = 0;
+                        for (uint32_t b = 0; b < bit_count * 2 && nn < max_nibs; b++) {
+                            uint32_t bi = b % bit_count;
+                            cur = (uint8_t)((cur << 1) | ((bits[bi >> 3] >> (7 - (bi & 7))) & 1));
+                            if (cur & 0x80) {
+                                nibs[nn++] = cur;
+                                cur = 0;
+                            }
+                        }
+                        int cur_sec = -1;
+                        for (uint32_t i = 0; i + 10 < nn; i++) {
+                            if (nibs[i] == 0xD5 && nibs[i + 1] == 0xAA && nibs[i + 2] == 0x96) {
+                                int s = gcr62[nibs[i + 4]];
+                                if (s >= 0 && s < spt) {
+                                    cur_sec = s;
+                                }
+                                i += 7;
+                            } else if (cur_sec >= 0 && nibs[i] == 0xD5 && nibs[i + 1] == 0xAA &&
+                                       nibs[i + 2] == 0xAD && i + 4 + 175 * 4 <= nn) {
+                                uint8_t dec[525];
+                                uint8_t c1 = 0, c2 = 0, c3 = 0;
+                                uint32_t p = i + 4;
+                                int out = 0;
+                                for (int g = 0; g < 175 && out < 524; g++) {
+                                    uint8_t top = (uint8_t)gcr62[nibs[p++]];
+                                    uint8_t v1 = (uint8_t)(((top & 0x30) << 2) | gcr62[nibs[p++]]);
+                                    uint8_t v2 = (uint8_t)(((top & 0x0C) << 4) | gcr62[nibs[p++]]);
+                                    uint8_t v3 = (uint8_t)(((top & 0x03) << 6) | gcr62[nibs[p++]]);
+                                    uint8_t carry = c3 >> 7;
+                                    c3 = (uint8_t)((c3 << 1) | carry);
+                                    uint8_t b1 = v1 ^ c3;
+                                    uint16_t s1 = c1 + b1 + carry;
+                                    c1 = (uint8_t)s1;
+                                    uint8_t b2 = v2 ^ c1;
+                                    uint16_t s2 = c2 + b2 + (s1 >> 8);
+                                    c2 = (uint8_t)s2;
+                                    uint8_t b3 = v3 ^ c2;
+                                    uint16_t s3 = c3 + b3 + (s2 >> 8);
+                                    c3 = (uint8_t)s3;
+                                    dec[out++] = b1;
+                                    if (out < 524) dec[out++] = b2;
+                                    if (out < 524) dec[out++] = b3;
+                                }
+                                uint32_t blk = block_base + (uint32_t)cur_sec;
+                                if (blk < total_blocks) {
+                                    memcpy(img + blk * 512, dec + 12, 512);
+                                    decoded++;
+                                }
+                                cur_sec = -1;
+                                i = p;
+                            }
+                        }
+                        free(nibs);
+                    }
+                }
+            }
+            block_base += (uint32_t)spt;
+        }
+    }
+    free(raw);
+    if (decoded == 0) {
+        free(img);
+        return false;
+    }
+    *out_data = img;
+    *out_size = (uint64_t)total_blocks * 512;
+    return true;
+}
+
 static uint32_t be32(const uint8_t *p)
 {
     return ((uint32_t)p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3];
@@ -751,9 +935,16 @@ bool mac_disk_insert(int drive, const char *path)
     d->data_offset = 0;
     d->size = file_size & ~511ull;
 
-    /* Disk Copy 4.2: 84-byte header, data size at $40, magic $0100 at $52 */
+    /* WOZ1 / WOZ2 raw 3.5" GCR floppy image */
     uint8_t h[84];
-    if (fread(h, 1, sizeof(h), f) == sizeof(h) && h[0] < 64 && h[0x52] == 0x01 && h[0x53] == 0x00) {
+    size_t hgot = fread(h, 1, sizeof(h), f);
+    if (hgot >= 12 && (memcmp(h, "WOZ1\xFF\x0A\x0D\x0A", 8) == 0 || memcmp(h, "WOZ2\xFF\x0A\x0D\x0A", 8) == 0)) {
+        if (!woz_decode(f, file_size, &d->woz_data, &d->size)) {
+            fclose(f);
+            return false;
+        }
+        read_only = true;
+    } else if (hgot == sizeof(h) && h[0] < 64 && h[0x52] == 0x01 && h[0x53] == 0x00) {
         uint32_t data = be32(h + 0x40), tags = be32(h + 0x44);
         if (data > 0 && (data & 511) == 0 && 84ull + data + tags == file_size) {
             d->data_offset = 84;
