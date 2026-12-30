@@ -55,6 +55,8 @@ typedef struct {
 
     /* Optional Z8530 SCC serial TX callback: channel 0 = B (Printer), 1 = A (Modem) */
     void (*serial_tx)(int channel, uint8_t byte);
+    /* Optional LocalTalk LLAP frame TX callback (SCC Channel B SDLC mode) */
+    void (*localtalk_tx)(const uint8_t *frame, int len);
 } mac_config_t;
 
 typedef struct {
@@ -89,6 +91,17 @@ void mac_run_frame(void);
 
 /* Feed a received byte into Z8530 SCC channel 0 (B: Printer) or 1 (A: Modem) */
 void mac_serial_receive(int channel, uint8_t byte);
+/* Feed a received LocalTalk LLAP frame into SCC channel B (SDLC mode) */
+void mac_localtalk_receive(const uint8_t *frame, int len);
+
+/* Real NCR 5380 SCSI disk at SCSI ID 0 (MAC_SCSI desktop builds; no-op on boards) */
+bool mac_scsi_insert(const char *path);
+void mac_scsi_eject(void);
+const char *mac_scsi_path(void);
+uint64_t mac_scsi_size(void);
+bool mac_scsi_dirty(void);
+void mac_scsi_flush(void);
+void mac_scsi_status(uint32_t *reads, uint32_t *writes, bool *active);
 
 void mac_get_status(mac_status_t *status);
 mac_model_t mac_model(void);
